@@ -75,7 +75,12 @@
     // --- online: онлайн-балансеры (фильмы и сериалы) ---
     {
       category: 'online',
-      name: 'BwaRC',
+      name: 'BWA (bwa.ad/rc)',
+      url: 'https://bwa.ad/rc'
+    },
+    {
+      category: 'online',
+      name: 'BwaRC (bootstrap)',
       url: 'https://bwa.ad/plugin.js'
     },
     {
@@ -147,12 +152,22 @@
   }
 
   // Базовый набор для первого запуска — по одному плагину на каждую категорию.
+  // ВАЖНО: задаём объектами, а не индексами, чтобы правка WHITELIST не ломала набор.
   var BASE_SET = [
-    WHITELIST[0], // online: BwaRC
-    WHITELIST[2], // torrent: JacRed Parser
-    WHITELIST[4], // tmdb: TMDB Proxy (cub.red)
-    WHITELIST[6]  // store: Store (lampaplugins)
+    { category: 'online',  name: 'BWA (bwa.ad/rc)',                  url: 'https://bwa.ad/rc' },
+    { category: 'torrent', name: 'JacRed Parser (pubtorr, lampame)',  url: 'https://lampame.github.io/main/pubtorr/pubtorr.js' },
+    { category: 'tmdb',    name: 'TMDB Proxy (cub.red)',             url: 'https://cub.red/plugin/tmdb-proxy' },
+    { category: 'store',   name: 'Store (lampaplugins)',             url: 'https://lampaplugins.github.io/store/store.js' }
   ];
+
+  // Нормализация URL для поиска дублей одного и того же плагина,
+  // загруженного по http:// и https:// (напр. bwa.ad/rc) — это лишние 800 КБ.
+  function normUrl(url) {
+    var u = (url || '').toLowerCase().trim();
+    u = u.replace(/^https?:\/\//, '');
+    u = u.split('#')[0];
+    return u;
+  }
 
   // ==================================================================
   // ХЕЛПЕРЫ
@@ -397,14 +412,21 @@
   }
 
   // Сколько РАБОЧИХ плагинов данной категории уже установлено.
+  // Считаем по НОРМАЛИЗОВАННЫМ URL, чтобы http/https-дубли одного плагина
+  // не «покрывали» квоту дважды.
   function categoryWorkingCount(category, deadSet) {
     var urls = currentUrls();
+    var counted = Object.create(null);
     var n = 0;
     for (var i = 0; i < urls.length; i++) {
       var u = urls[i];
       if (deadSet && deadSet[u]) continue;      // мёртвые не считаем
       if (isBadUrl(u)) continue;                // «плохие» не считаем
-      if (categoryOf(u) === category) n++;
+      if (categoryOf(u) !== category) continue;
+      var key = normUrl(u);
+      if (counted[key]) continue;               // дубликат одного плагина
+      counted[key] = true;
+      n++;
     }
     return n;
   }
@@ -506,8 +528,10 @@
     try {
       if (!window.Lampa || !Lampa.Storage) return;
 
-      // Активный JacRed-хост (проверено: jacred.su отвечает 200).
-      var jacHost = 'https://jacred.su';
+      // Активный JacRed-хост. Проверено: jac.red отдаёт JSON API
+      // (v1.0 и v2.0, 1.9-3.5 c, до 1 МБ результатов), а jacred.xyz на те же
+      // пути возвращает HTML-страницу, поэтому он НЕ используется.
+      var jacHost = 'https://jac.red';
 
       // Парсер торрентов: включаем и указываем хост, если пусто/бито.
       var parser = Lampa.Storage.get('torrent_parser', '');
@@ -528,10 +552,38 @@
 
       // Таймаут парсера (сек) — чтобы поиск не «висел» бесконечно.
       if (!Lampa.Storage.get('torrent_parser_timeout', '')) {
-        Lampa.Storage.set('torrent_parser_timeout', 15);
+        Lampa.Storage.set('torrent_parser_timeout', 10);
       }
+
+      // Убираем http://-дубли тяжёлых плагинов (bwa.ad/rc ~800 КБ грузился дважды).
+      dedupePlugins();
     } catch (e) {
       log('ensureJacredSettings error', e);
+    }
+  }
+
+  // Удаление дублей одного плагина, отличающихся только схемой/слэшем.
+  // Оставляет https-вариант как более предпочтительный и статус 1.
+  function dedupePlugins() {
+    try {
+      var list = rawList();
+      if (list.length < 2) return;
+      var seen = Object.create(null);
+      var out = [];
+      var changed = false;
+      list.forEach(function (a) {
+        var key = normUrl(a.url);
+        if (seen[key]) {
+          changed = true;
+          log('dedupe: drop duplicate', a.url, '(kept', seen[key], ')');
+          return;
+        }
+        seen[key] = a.url;
+        out.push(a);
+      });
+      if (changed && out.length) saveList(out);
+    } catch (e) {
+      log('dedupePlugins error', e);
     }
   }
 
